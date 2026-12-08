@@ -258,11 +258,55 @@ pub fn fetch_hls(
     })
 }
 
+/// A measurement taken from the artifact itself (never the API's ladder label).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Measured {
+    pub width: u32,
+    pub height: u32,
+    pub bitrate_bps: u64,
+    /// Which probe produced the numbers: `ffprobe` or the built-in `mp4` walk.
+    pub source: &'static str,
+}
+
+impl std::fmt::Display for Measured {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}x{} @ {:.2} Mbps",
+            self.width,
+            self.height,
+            self.bitrate_bps as f64 / 1_000_000.0
+        )
+    }
+}
+
 /// Measured quality of the file on disk, e.g. `1280x720 @ 1.03 Mbps`.
 ///
-/// Uses ffprobe when present; the values are the artifact's own, not the
-/// ladder labels the API advertises.
+/// `ffprobe` is used when it exists; otherwise the built-in ISO-BMFF walk in
+/// [`crate::mp4`] reads the video track's dimensions and the movie duration, so
+/// a host without ffmpeg still gets real numbers instead of a nominal label.
+/// Only when both fail is `None` returned.
+pub fn probe_media(path: &Path) -> Option<Measured> {
+    probe_ffprobe(path).or_else(|| probe_builtin(path))
+}
+
+/// Convenience wrapper for call sites that only print the number.
 pub fn probe_quality(path: &Path) -> Option<String> {
+    probe_media(path).map(|m| m.to_string())
+}
+
+fn probe_builtin(path: &Path) -> Option<Measured> {
+    let probe = crate::mp4::probe_file(path)?;
+    let bytes = fs::metadata(path).ok()?.len();
+    Some(Measured {
+        width: probe.width,
+        height: probe.height,
+        bitrate_bps: (bytes as f64 * 8.0 / probe.duration_s) as u64,
+        source: "mp4",
+    })
+}
+
+fn probe_ffprobe(path: &Path) -> Option<Measured> {
     let dims = Command::new("ffprobe")
         .args([
             "-v",
@@ -280,6 +324,8 @@ pub fn probe_quality(path: &Path) -> Option<String> {
         .filter(|o| o.status.success())?;
     let dims = String::from_utf8_lossy(&dims.stdout).trim().to_string();
     let (w, h) = dims.split_once(',')?;
+    let w: u32 = w.trim().parse().ok()?;
+    let h: u32 = h.trim().parse().ok()?;
     let rate = Command::new("ffprobe")
         .args([
             "-v",
@@ -296,7 +342,12 @@ pub fn probe_quality(path: &Path) -> Option<String> {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(0);
-    Some(format!("{w}x{h} @ {:.2} Mbps", rate as f64 / 1_000_000.0))
+    Some(Measured {
+        width: w,
+        height: h,
+        bitrate_bps: rate,
+        source: "ffprobe",
+    })
 }
 
 #[cfg(test)]

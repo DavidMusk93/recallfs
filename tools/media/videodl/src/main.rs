@@ -9,6 +9,7 @@
 
 mod download;
 mod manifest;
+mod mp4;
 mod progress;
 mod twitter;
 mod xstream;
@@ -72,6 +73,10 @@ enum Cmd {
     Rm {
         /// Remote paths, e.g. `261024-shenqiao/bad.mp4`
         paths: Vec<String>,
+    },
+    /// Measure local files without touching the network
+    Probe {
+        files: Vec<PathBuf>,
     },
 }
 
@@ -238,6 +243,35 @@ fn run() -> Result<()> {
             for path in paths {
                 xs.delete(path)?;
                 println!("deleted {path}");
+            }
+        }
+        Cmd::Probe { files } => {
+            if files.is_empty() {
+                bail!("probe needs at least one file");
+            }
+            let mut unmeasured = Vec::new();
+            for file in files {
+                if !file.exists() {
+                    bail!("missing local file {}", file.display());
+                }
+                let bytes = fs::metadata(file)?.len();
+                let name = file.to_string_lossy().to_string();
+                match download::probe_media(file) {
+                    Some(m) => println!(
+                        "{:<52} {:>10}  {}  [{}]",
+                        truncate_left(&name, 52),
+                        progress::human(bytes),
+                        m,
+                        m.source
+                    ),
+                    None => unmeasured.push(name),
+                }
+            }
+            if !unmeasured.is_empty() {
+                for name in &unmeasured {
+                    eprintln!("unmeasured {name}: no ffprobe and no parseable moov");
+                }
+                bail!("{} file(s) could not be measured", unmeasured.len());
             }
         }
         Cmd::Download(args) => {
@@ -553,11 +587,13 @@ fn download_all(
                 if outcome.skipped { "have" } else { "got " },
                 dest.display(),
                 progress::human(outcome.bytes),
-                download::probe_quality(&dest).unwrap_or_else(|| choice.label())
+                download::probe_quality(&dest)
+                    .unwrap_or_else(|| format!("{} (label)", choice.label()))
             );
         }
         let local = out.join(format!("{stem}.mp4"));
-        let quality = download::probe_quality(&local).unwrap_or_else(|| best[0].label());
+        let quality = download::probe_quality(&local)
+            .unwrap_or_else(|| format!("{} (label)", best[0].label()));
         report.rows.push(Row {
             id,
             local: local.to_string_lossy().to_string(),

@@ -23,7 +23,8 @@ resolve via api.fxtwitter.com  -->  best MP4 rendition per video
 | Decision | Reason |
 | --- | --- |
 | Compare the HLS master ladder against the progressive MP4 ladder, take the taller one | X advertises the same encode twice; the MP4 list can stop at 720p while an HLS rendition exists above it. `resolve` prints both so "is this the best copy?" is answerable without downloading. |
-| Report the artifact's own measured height/bitrate (ffprobe), not the API label | fxtwitter's `bitrate` field is a nominal ladder name: post 2093971248846143696 is labelled `2176000` but is encoded at ~1.03 Mbps. Measured numbers are what the viewer sees. |
+| Report the artifact's own measured height/bitrate, not the API label | fxtwitter's `bitrate` field is a nominal ladder name: post 2093971248846143696 is labelled `2176000` but is encoded at ~1.03 Mbps. Measured numbers are what the viewer sees. |
+| Measure with `ffprobe` when present, otherwise parse the `moov` box in Rust | Labelling a nominal ladder value as "measured" is the exact failure this tool exists to avoid, and ffmpeg is not installed on every host. The built-in probe reads the video track's `tkhd` 16.16 dimensions and `mvhd` timescale/duration, so bitrate = file size / duration is still a real measurement. When neither works the value is printed with an explicit `(label)` marker. |
 | Metadata from `api.fxtwitter.com`, fallback `api.vxtwitter.com` | `cdn.syndication.twimg.com` now returns `TweetTombstone` for unauthenticated lookups; bytes still come from `video.twimg.com`. |
 | Progressive MP4 only, HLS via ffmpeg as fallback | X's `vid/avc1/.../x.mp4` renditions already carry AAC audio, so no remux is needed in the common path. |
 | Explicit `--proxy` (else env) | Downloads from this network need the local xray proxy; leaving it implicit made results host-dependent. |
@@ -39,7 +40,7 @@ cd tools/media/videodl
 # Build output goes under .tmp/ per repo policy, so the applet directory stays
 # source-only.
 CARGO_TARGET_DIR=../../../.tmp/videodl/target cargo build --release
-CARGO_TARGET_DIR=../../../.tmp/videodl/target cargo test   # 34 unit tests, no network
+CARGO_TARGET_DIR=../../../.tmp/videodl/target cargo test   # 40 unit tests, no network
 ```
 
 Binary: `.tmp/videodl/target/release/videodl`.
@@ -63,6 +64,9 @@ videodl upload .tmp/videos/*.mp4 --remote-dir 261024-shenqiao
 # 5. Drive housekeeping
 videodl ls --path 261024-shenqiao
 videodl rm 261024-shenqiao/wrong-name.mp4
+
+# 6. Measure local files offline (ffprobe when present, else the built-in MP4 probe)
+videodl probe .tmp/videos/*.mp4
 ```
 
 Global flags: `--proxy`, `--base` (default `https://cc.guohuasun.com`),
@@ -94,6 +98,14 @@ Output naming: `01-title-20260830.mp4` when manifest metadata exists, otherwise
   ostore sha256, so a partial upload cannot be mistaken for success.
 - `--max-height` (default 2160) caps rendition choice; the tool never silently
   falls back to a taller rendition.
+- The summary's `quality (measured)` column comes from `ffprobe`, or from the
+  built-in `moov` probe when ffprobe is missing; only when both fail does it
+  print the API label, suffixed with `(label)` so a nominal number is never
+  read as a measurement. On this host (no ffmpeg installed) the probe reports
+  post 2129710319664521237 as `720x1280 @ 0.77 Mbps` while the API ladder says
+  `1280p @ 2.18 Mbps`.
+- Only the HLS fallback path needs `ffmpeg`; progressive MP4 downloads and
+  `probe` work with no external binaries.
 - A post whose upload was already soft stays soft: X serves only its own
   transcode ladder, so 720p @ ~0.9 Mbps is the ceiling for such posts and no
   client-side flag can change it. Check `resolve` output before assuming a bad
@@ -105,7 +117,8 @@ Output naming: `01-title-20260830.mp4` when manifest metadata exists, otherwise
 src/main.rs       CLI, naming, orchestration, summary tables
 src/manifest.rs   loose list parsing + status-id extraction
 src/twitter.rs    metadata mirror parsing, rendition selection
-src/download.rs   resumable fetch, HLS remux via ffmpeg, MP4 verification + ffprobe
+src/download.rs   resumable fetch, HLS remux via ffmpeg, MP4 verification + quality probe
+src/mp4.rs        dependency-free ISO-BMFF probe (tkhd dims + mvhd duration)
 src/xstream.rs    cookie -> ostore token handshake, list/stat/put/delete
 src/progress.rs   shared byte meter for downloads and uploads
 ```
