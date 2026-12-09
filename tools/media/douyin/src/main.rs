@@ -1,6 +1,11 @@
 //! Download one public Douyin video with the local Chrome login cookies.
 //! Default cap is 1080 lines. `ratio=default` is the full master and is not
 //! requested unless `--max-height` is raised above 1080.
+//!
+//! Accepts `v.douyin.com` share links (and the whole copied share text), plain
+//! `douyin.com/video/<id>` URLs, `iesdouyin.com/share/video/<id>` mirrors and
+//! bare aweme ids. Cookies are optional: the detail/play endpoints also answer
+//! anonymously, only higher ratios may degrade.
 
 use std::env;
 use std::fs::{self, File, OpenOptions};
@@ -78,17 +83,33 @@ fn run() -> Result<(), String> {
         }
         i += 1;
     }
-    let url = url.ok_or("用法: douyin-dl <视频 URL 或 aweme id> [-o 文件] [--max-height 1080]")?;
-    let aweme = aweme_id(&url).ok_or("认不出 aweme id。传 douyin.com/video/<数字> 或纯数字 id")?;
+    let url = url.ok_or(
+        "用法: douyin-dl <v.douyin.com 短链 | 分享文案 | douyin.com/video/<数字> | aweme id> \
+         [-o 文件] [--max-height 1080]",
+    )?;
 
-    let cookies = load_chrome_cookies()?;
-    if !cookies.iter().any(|c| c.name == "sessionid" && !c.value.is_empty()) {
-        return Err("Chrome 里没有抖音 sessionid。先在 Chrome 登录 douyin.com".into());
-    }
+    // Cookies are a bonus, not a requirement: an anonymous request still gets
+    // the aweme detail and a playable MP4, only the ladder may be capped lower.
+    let cookies = match load_chrome_cookies() {
+        Ok(c) => c,
+        Err(err) => {
+            eprintln!("douyin-dl: 匿名模式（{err}）");
+            Vec::new()
+        }
+    };
 
     let tmp = TempDir::new()?;
-    let jar = tmp.path.join("cookies.txt");
-    write_cookie_jar(&jar, &cookies)?;
+    let jar_path: Option<PathBuf> = if cookies.iter().any(|c| c.name == "sessionid" && !c.value.is_empty()) {
+        let path = tmp.path.join("cookies.txt");
+        write_cookie_jar(&path, &cookies)?;
+        Some(path)
+    } else {
+        println!("提示：Chrome 里没有抖音 sessionid，匿名继续（高档位可能被降级）");
+        None
+    };
+    let jar = jar_path.as_deref();
+
+    let aweme = resolve_aweme(&url, jar)?;
 
     let detail_path = tmp.path.join("detail.json");
     let detail_url = format!(
@@ -97,12 +118,13 @@ fn run() -> Result<(), String> {
     curl_to(
         &detail_url,
         &detail_path,
-        &jar,
+        jar,
         &format!("https://www.douyin.com/video/{aweme}"),
         &[],
     )?;
     let detail = fs::read_to_string(&detail_path).map_err(|e| e.to_string())?;
-    let video = video_id(&detail).ok_or("详情里没有 video id")?;
+    let video = video_id(&detail)
+        .ok_or("详情里没有 video id。图文（note）作品没有视频轨，这里只支持视频")?;
     let title = file_title(&json_field(&detail, "desc").unwrap_or_default());
     let dest = output.unwrap_or_else(|| default_output(&title, &aweme));
     if let Some(parent) = dest.parent() {
@@ -114,7 +136,7 @@ fn run() -> Result<(), String> {
         let play = format!(
             "https://aweme.snssdk.com/aweme/v1/play/?video_id={video}&ratio={ratio}&line=0"
         );
-        match probe_ratio(&tmp, &jar, &aweme, &play, ratio) {
+        match probe_ratio(&tmp, jar, &aweme, &play, ratio) {
             Ok(hit) => {
                 println!(
                     "probe {ratio}: {}x{}  {} bytes",
@@ -148,7 +170,7 @@ fn run() -> Result<(), String> {
         curl_to(
             &best.url,
             &part,
-            &jar,
+            jar,
             &format!("https://www.douyin.com/video/{aweme}"),
             &["--retry", "3", "--retry-delay", "1"],
         )?;
@@ -175,7 +197,13 @@ struct Probe {
     complete_path: Option<PathBuf>,
 }
 
-fn probe_ratio(tmp: &TempDir, jar: &Path, aweme: &str, play: &str, ratio: &str) -> Result<Probe, String> {
+fn probe_ratio(
+    tmp: &TempDir,
+    jar: Option<&Path>,
+    aweme: &str,
+    play: &str,
+    ratio: &str,
+) -> Result<Probe, String> {
     let head = tmp.path.join(format!("head-{ratio}.bin"));
     let headers = tmp.path.join(format!("head-{ratio}.hdr"));
     let mut args = vec![
@@ -192,11 +220,15 @@ fn probe_ratio(tmp: &TempDir, jar: &Path, aweme: &str, play: &str, ratio: &str) 
         UA.into(),
         "-e".into(),
         format!("https://www.douyin.com/video/{aweme}"),
-        "-b".into(),
-        jar.display().to_string(),
         "-w".into(),
         "\n%{url_effective}\n%{http_code}\n".into(),
+        "--max-time".into(),
+        "60".into(),
     ];
+    if let Some(jar) = jar {
+        args.push("-b".into());
+        args.push(jar.display().to_string());
+    }
     // The unlabeled master is about 1.2GB. Never pull it while probing.
     if ratio == "default" {
         args.extend(["--max-filesize".into(), "8388608".into()]);
@@ -249,10 +281,14 @@ fn default_output(title: &str, aweme: &str) -> PathBuf {
 }
 
 fn aweme_id(input: &str) -> Option<String> {
-    if let Some(rest) = input.split("/video/").nth(1) {
-        let id: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-        if id.len() >= 8 {
-            return Some(id);
+    // `/share/video/<id>` already contains `/video/`, `/note/<id>` is the
+    // image-post mirror of the same id shape.
+    for marker in ["/video/", "/note/"] {
+        if let Some(rest) = input.split(marker).nth(1) {
+            let id: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if id.len() >= 8 {
+                return Some(id);
+            }
         }
     }
     let trimmed = input.trim();
@@ -262,9 +298,79 @@ fn aweme_id(input: &str) -> Option<String> {
     None
 }
 
+/// Pull the first `http(s)://` token out of a pasted share message.
+fn url_in_text(input: &str) -> Option<String> {
+    for (i, _) in input.match_indices("http") {
+        let rest = &input[i..];
+        if !(rest.starts_with("http://") || rest.starts_with("https://")) {
+            continue;
+        }
+        let end = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
+        let url = rest[..end]
+            .trim_end_matches(['，', '。', ',', '、', ')', '）', ']', '】'])  
+            .to_string();
+        if url.len() > 12 {
+            return Some(url);
+        }
+    }
+    None
+}
+
+fn resolve_redirects(url: &str, jar: Option<&Path>) -> Result<String, String> {
+    let mut args: Vec<String> = vec![
+        "-sS".into(),
+        "-L".into(),
+        "--fail".into(),
+        "--max-time".into(),
+        "30".into(),
+        "-A".into(),
+        UA.into(),
+        "-o".into(),
+        "/dev/null".into(),
+        "-w".into(),
+        "%{url_effective}".into(),
+    ];
+    if let Some(jar) = jar {
+        args.push("-b".into());
+        args.push(jar.display().to_string());
+    }
+    args.push(url.to_string());
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (code, stdout, stderr) = run_cmd("curl", &refs)?;
+    if code != 0 {
+        return Err(format!("解析短链失败 curl {code}: {}", stderr.trim()));
+    }
+    let effective = stdout.trim();
+    if effective.is_empty() {
+        return Err(format!("短链没解析出地址（curl {code}）"));
+    }
+    Ok(effective.to_string())
+}
+
+/// `v.douyin.com/<code>` share links carry no id; follow the redirect until a
+/// `/video/<id>` or `/note/<id>` shows up.
+fn resolve_aweme(input: &str, jar: Option<&Path>) -> Result<String, String> {
+    if let Some(id) = aweme_id(input) {
+        return Ok(id);
+    }
+    let Some(url) = url_in_text(input) else {
+        return Err("认不出 aweme id。传 v.douyin.com 短链、分享文案、douyin.com/video/<数字> 或纯数字 id".into());
+    };
+    if !(url.contains("douyin.com") || url.contains("iesdouyin.com") || url.contains("amemv.com")) {
+        return Err(format!("{url} 不是抖音链接"));
+    }
+    let effective = resolve_redirects(&url, jar)?;
+    println!("短链 {url} -> {effective}");
+    aweme_id(&effective).ok_or(format!("短链落地页里没有 aweme id: {effective}"))
+}
+
 fn file_title(desc: &str) -> String {
     let line = desc.lines().next().unwrap_or("").trim();
-    let cut = line.split(['，', ',', '。']).next().unwrap_or(line).trim();
+    let cut = line
+        .split(['，', ',', '。', '？', '！', '；', ':', '、', '?', '!'])
+        .next()
+        .unwrap_or(line)
+        .trim();
     let raw: String = cut.chars().take(40).collect();
     let cleaned: String = raw
         .chars()
@@ -284,20 +390,56 @@ fn file_title(desc: &str) -> String {
 
 fn json_field(json: &str, key: &str) -> Option<String> {
     let pat = format!("\"{key}\":\"");
-    let start = json.find(&pat)? + pat.len();
-    parse_json_string(&json[start..]).map(|(s, _)| s)
+    let mut rest = json;
+    while let Some(rel) = rest.find(&pat) {
+        let start = rel + pat.len();
+        rest = &rest[start..];
+        let Some((value, _)) = parse_json_string(rest) else {
+            continue;
+        };
+        if !value.is_empty() {
+            return Some(value);
+        }
+    }
+    None
 }
 
 fn video_id(json: &str) -> Option<String> {
-    let key = "\"url_key\":\"";
-    let start = json.find(key)? + key.len();
-    let (raw, _) = parse_json_string(&json[start..])?;
-    let id = raw.split('_').next().unwrap_or("");
-    if id.starts_with('v') && id.len() > 8 {
-        Some(id.to_string())
-    } else {
-        None
+    // `"url_key"` also appears outside `video` (e.g. the mixture id), so scan
+    // the play_addr objects first and only then fall back to the whole payload.
+    for block in [
+        "\"play_addr\":{",
+        "\"play_addr_264\":{",
+        "\"play_addr_h264\":{",
+        "\"play_addr_265\":{",
+        "\"download_addr\":{",
+    ] {
+        if let Some(start) = json.find(block) {
+            let tail = &json[start..];
+            if let Some(id) = scan_video_key(tail) {
+                return Some(id);
+            }
+        }
     }
+    scan_video_key(json)
+}
+
+fn scan_video_key(text: &str) -> Option<String> {
+    for key in ["\"url_key\":\"", "\"uri\":\""] {
+        let mut rest = text;
+        while let Some(rel) = rest.find(key) {
+            let start = rel + key.len();
+            rest = &rest[start..];
+            let Some((raw, _)) = parse_json_string(rest) else {
+                continue;
+            };
+            let id = raw.split('_').next().unwrap_or("");
+            if id.starts_with('v') && id.len() > 8 && id.chars().all(|c| c.is_ascii_alphanumeric()) {
+                return Some(id.to_string());
+            }
+        }
+    }
+    None
 }
 
 fn parse_json_string(input: &str) -> Option<(String, usize)> {
@@ -592,7 +734,13 @@ fn sqlite_query(db: &Path, sql: &str) -> Result<Vec<String>, String> {
     Ok(stdout.lines().map(|s| s.to_string()).filter(|s| !s.is_empty()).collect())
 }
 
-fn curl_to(url: &str, dest: &Path, jar: &Path, referer: &str, extra: &[&str]) -> Result<(), String> {
+fn curl_to(
+    url: &str,
+    dest: &Path,
+    jar: Option<&Path>,
+    referer: &str,
+    extra: &[&str],
+) -> Result<(), String> {
     let mut args = vec![
         "-L".to_string(),
         "--fail".into(),
@@ -600,11 +748,13 @@ fn curl_to(url: &str, dest: &Path, jar: &Path, referer: &str, extra: &[&str]) ->
         UA.into(),
         "-e".into(),
         referer.into(),
-        "-b".into(),
-        jar.display().to_string(),
         "-o".into(),
         dest.display().to_string(),
     ];
+    if let Some(jar) = jar {
+        args.push("-b".into());
+        args.push(jar.display().to_string());
+    }
     args.extend(extra.iter().map(|s| (*s).to_string()));
     args.push(url.to_string());
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -998,6 +1148,32 @@ fn self_test() -> Result<(), String> {
     if id != "7696114106826280242" {
         return Err("aweme id".into());
     }
+    let share = aweme_id(
+        "https://www.iesdouyin.com/share/video/7711295805491023139/?from_ssr=1&region=CN",
+    )
+    .ok_or("share id")?;
+    if share != "7711295805491023139" {
+        return Err("share aweme id".into());
+    }
+    let note = aweme_id("https://www.douyin.com/note/7696114106826280242").ok_or("note id")?;
+    if note != "7696114106826280242" {
+        return Err("note aweme id".into());
+    }
+    let pasted = "1.20 复制打开抖音，看看【寻古问道的作品】孤立无助怎么办 https://v.douyin.com/yNA9rvXxSTc/ :4pm oDU:/ x@F.hO";
+    if url_in_text(pasted).as_deref() != Some("https://v.douyin.com/yNA9rvXxSTc/") {
+        return Err(format!("share text url {:?}", url_in_text(pasted)));
+    }
+    if aweme_id(pasted).is_some() {
+        return Err("share text 不该直接给出 id".into());
+    }
+    if resolve_aweme("https://www.douyin.com/video/7696114106826280242", None).ok().as_deref()
+        != Some("7696114106826280242")
+    {
+        return Err("resolve direct url".into());
+    }
+    if resolve_aweme("不是链接", None).is_ok() {
+        return Err("resolve 该拒绝非链接".into());
+    }
     if file_title("人生不是每句都是punchline，后面不要") != "人生不是每句都是punchline" {
         return Err("title".into());
     }
@@ -1008,9 +1184,35 @@ fn self_test() -> Result<(), String> {
     if sample != "hello\n世界" {
         return Err(format!("json string {sample:?}"));
     }
+    // challenge entries carry `"desc":""` before the aweme caption.
+    let nested = r#"{"cha_list":[{"cha_name":"x","desc":""}],"aweme":{"desc":"孤立无助怎么办？古训藏力量"}}"#;
+    if json_field(nested, "desc").as_deref() != Some("孤立无助怎么办？古训藏力量") {
+        return Err(format!("json first non-empty {:?}", json_field(nested, "desc")));
+    }
+    if json_field("{\"desc\":\"\"}", "desc").is_some() {
+        return Err("json empty 该返回 None".into());
+    }
+    if file_title("孤立无助怎么办？古训藏力量，你愿意挺直腰杆吗！ #抖音人文")
+        != "孤立无助怎么办"
+    {
+        return Err(format!(
+            "title 问号 {:?}",
+            file_title("孤立无助怎么办？古训藏力量，你愿意挺直腰杆吗！ #抖音人文")
+        ));
+    }
     let vid = video_id(r#"{"url_key":"v0d00fg10000db70rdnog65gre8p9n4g_h264_540p_1"}"#).ok_or("vid")?;
     if vid != "v0d00fg10000db70rdnog65gre8p9n4g" {
         return Err("video id".into());
+    }
+    // Real payload ordering: a non-video url_key comes first, the video key lives
+    // inside play_addr.
+    let mixed = r#"{"mix":{"url_key":"7711295910944934665"},"video":{"play_addr":{"url_key":"v0200fg10000dc206lnog65nnmrgkekg_h264_540p_1105823","uri":"v0200fg10000dc206lnog65nnmrgkekg","url_list":["https://x"]}}}"#;
+    if video_id(mixed).as_deref() != Some("v0200fg10000dc206lnog65nnmrgkekg") {
+        return Err(format!("video id mixed {:?}", video_id(mixed)));
+    }
+    let avatar_only = r#"{"author":{"uri":"720x720/aweme-avatar/tos-cn-avt-0015_8801"}}"#;
+    if video_id(avatar_only).is_some() {
+        return Err("avatar uri 不该当 video id".into());
     }
     let mut box_bytes = vec![0u8; 92];
     box_bytes[4..8].copy_from_slice(b"tkhd");
