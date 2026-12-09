@@ -1,6 +1,6 @@
 # douyin
 
-把一条公开抖音视频下到 `~/Downloads`，优先用本机 Chrome 的登录 Cookie，没有 Cookie 就匿名跑。
+把一条公开抖音视频下到 `~/Downloads/avs`，优先用本机 Chrome 的登录 Cookie，没有 Cookie 就匿名跑。
 
 输入三种形态都吃：`v.douyin.com` 短链、整段分享文案（里面夹着短链）、`douyin.com[/share]/video|note/<id>` 或纯 aweme id。
 
@@ -25,7 +25,7 @@ Range 2MB --> tkhd width/height
         |
         +-- height > cap --> try the next lower ratio
         |
-        `-- height ok --> save mp4
+        `-- height ok --> save ~/Downloads/avs/<标题>-<id>-<实际高度>p.mp4
 ```
 
 ## 运行
@@ -45,7 +45,7 @@ Cookie 只留在临时文件里，权限 `0600`，进程结束就删。不要把
 
 | 旗标 | 默认 | 作用 |
 | --- | --- | --- |
-| `-o` | `~/Downloads/<标题>-<id>-1080p.mp4` | 输出路径 |
+| `-o` | `~/Downloads/avs/<标题>-<id>-<实际高度>p.mp4` | 输出路径。默认落在 `~/Downloads/avs`，后缀是**实际选中那一档**的高度 |
 | `--max-height` | `1080` | 允许的最大画面高度。大于 1080 才会去请求 `default` 原片 |
 | `--check-cookies` | | 只检查 Chrome 里有没有抖音登录态，不打印 Cookie 值 |
 | `--self-test` | | 跑内置向量，不访问网络 |

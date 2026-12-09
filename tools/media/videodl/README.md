@@ -40,7 +40,7 @@ cd tools/media/videodl
 # Build output goes under .tmp/ per repo policy, so the applet directory stays
 # source-only.
 CARGO_TARGET_DIR=../../../.tmp/videodl/target cargo build --release
-CARGO_TARGET_DIR=../../../.tmp/videodl/target cargo test   # 40 unit tests, no network
+CARGO_TARGET_DIR=../../../.tmp/videodl/target cargo test   # 41 unit tests, no network
 ```
 
 Binary: `.tmp/videodl/target/release/videodl`.
@@ -51,26 +51,29 @@ Binary: `.tmp/videodl/target/release/videodl`.
 # 1. Inspect what would be downloaded: mp4 max, HLS ladder, chosen rendition
 videodl --proxy http://127.0.0.1:2081 resolve https://x.com/user/status/123
 
-# 2. Download to a local staging directory
-videodl --proxy http://127.0.0.1:2081 download -f list.md -o .tmp/videos
+# 2. Download to the default directory ~/Downloads/avs
+videodl --proxy http://127.0.0.1:2081 download -f list.md
 
-# 3. Download + upload in one pass
-videodl --proxy http://127.0.0.1:2081 sync -f list.md \
-    -o .tmp/videos --remote-dir 261024-shenqiao
+# 3. Download + upload in one pass (same default output dir)
+videodl --proxy http://127.0.0.1:2081 sync -f list.md --remote-dir 261024-shenqiao
 
 # 4. Upload files that already exist locally
-videodl upload .tmp/videos/*.mp4 --remote-dir 261024-shenqiao
+videodl upload ~/Downloads/avs/*.mp4 --remote-dir 261024-shenqiao
 
 # 5. Drive housekeeping
 videodl ls --path 261024-shenqiao
 videodl rm 261024-shenqiao/wrong-name.mp4
 
 # 6. Measure local files offline (ffprobe when present, else the built-in MP4 probe)
-videodl probe .tmp/videos/*.mp4
+videodl probe ~/Downloads/avs/*.mp4
 ```
 
 Global flags: `--proxy`, `--base` (default `https://cc.guohuasun.com`),
 `--cookie` (default `xstream_auth=ok`), `--passcode`, `--connect-timeout`.
+
+`-o/--out` is optional now: without it (and without `VIDEODL_OUT`) both
+`download` and `sync` write to `~/Downloads/avs`, so the artifacts are findable
+in Finder. Point it at `.tmp/...` only for throwaway batches.
 Targets may be full URLs or bare status ids; `-f/--manifest` can be repeated and
 its entries are processed before positional targets, in file order.
 

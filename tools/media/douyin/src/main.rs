@@ -126,10 +126,6 @@ fn run() -> Result<(), String> {
     let video = video_id(&detail)
         .ok_or("详情里没有 video id。图文（note）作品没有视频轨，这里只支持视频")?;
     let title = file_title(&json_field(&detail, "desc").unwrap_or_default());
-    let dest = output.unwrap_or_else(|| default_output(&title, &aweme));
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
 
     let mut best: Option<Probe> = None;
     for ratio in ratios_for(max_height) {
@@ -162,6 +158,11 @@ fn run() -> Result<(), String> {
         "选择 {}  {}x{}  {} bytes",
         best.ratio, best.width, best.height, best.total_bytes
     );
+
+    let dest = output.unwrap_or_else(|| default_output(&title, &aweme, best.height));
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
 
     let part = dest.with_extension("mp4.part");
     if best.complete_path.is_some() && best.total_bytes == best.sample_len {
@@ -273,11 +274,14 @@ fn ratios_for(max_height: u32) -> Vec<&'static str> {
     }
 }
 
-fn default_output(title: &str, aweme: &str) -> PathBuf {
+/// Downloads land in `~/Downloads/avs` so they are findable; the height suffix is
+/// the rendition that actually got picked, not the request cap.
+fn default_output(title: &str, aweme: &str, height: u32) -> PathBuf {
     let home = env::var("HOME").unwrap_or_else(|_| ".".into());
     PathBuf::from(home)
         .join("Downloads")
-        .join(format!("{title}-{aweme}-1080p.mp4"))
+        .join("avs")
+        .join(format!("{title}-{aweme}-{height}p.mp4"))
 }
 
 fn aweme_id(input: &str) -> Option<String> {
@@ -1179,6 +1183,13 @@ fn self_test() -> Result<(), String> {
     }
     if ratios_for(1080).contains(&"default") || !ratios_for(2160).contains(&"default") {
         return Err("ratios".into());
+    }
+    let default_path = default_output("标题", "7711295805491023139", 1080);
+    if !default_path.ends_with("Downloads/avs/标题-7711295805491023139-1080p.mp4") {
+        return Err(format!("default output {}", default_path.display()));
+    }
+    if default_output("t", "1", 2160).ends_with("1080p.mp4") {
+        return Err("default output 该带实际高度".into());
     }
     let sample = json_field(r#"{"desc":"hello\n世界"}"#, "desc").ok_or("json")?;
     if sample != "hello\n世界" {

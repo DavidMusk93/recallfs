@@ -97,9 +97,9 @@ struct DownloadArgs {
     targets: Vec<String>,
     #[arg(long, short = 'f')]
     manifest: Vec<PathBuf>,
-    /// Local output directory
-    #[arg(long, short = 'o', default_value = ".tmp/videos")]
-    out: PathBuf,
+    /// Local output directory (defaults to ~/Downloads/avs)
+    #[arg(long, short = 'o', env = "VIDEODL_OUT")]
+    out: Option<PathBuf>,
     /// Skip renditions taller than this (X tops out at 2160)
     #[arg(long, default_value_t = 2160)]
     max_height: u32,
@@ -116,8 +116,9 @@ struct SyncArgs {
     targets: Vec<String>,
     #[arg(long, short = 'f')]
     manifest: Vec<PathBuf>,
-    #[arg(long, short = 'o', default_value = ".tmp/videos")]
-    out: PathBuf,
+    /// Local output directory (defaults to ~/Downloads/avs)
+    #[arg(long, short = 'o', env = "VIDEODL_OUT")]
+    out: Option<PathBuf>,
     /// Remote directory on the drive
     #[arg(long)]
     remote_dir: String,
@@ -276,10 +277,11 @@ fn run() -> Result<()> {
         }
         Cmd::Download(args) => {
             let items = collect_targets(&args.targets, &args.manifest)?;
+            let out = args.out.clone().unwrap_or_else(default_out_dir);
             let report = download_all(
                 &client,
                 &items,
-                &args.out,
+                &out,
                 args.max_height,
                 args.force,
                 args.retries,
@@ -292,10 +294,11 @@ fn run() -> Result<()> {
             let items = collect_targets(&args.targets, &args.manifest)?;
             let xs = connect_xstream(&cli)?;
             xs.mkdir(&args.remote_dir)?;
+            let out = args.out.clone().unwrap_or_else(default_out_dir);
             let mut report = download_all(
                 &client,
                 &items,
-                &args.out,
+                &out,
                 args.max_height,
                 args.force,
                 args.retries,
@@ -388,6 +391,15 @@ fn run() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Downloads default to `~/Downloads/avs` so artifacts are findable; `.tmp`
+/// stays available through `-o` / `VIDEODL_OUT`.
+fn default_out_dir() -> PathBuf {
+    match std::env::var_os("HOME") {
+        Some(home) => PathBuf::from(home).join("Downloads").join("avs"),
+        None => PathBuf::from(".tmp/videos"),
+    }
 }
 
 fn build_client(proxy: Option<&str>, connect_timeout: u64) -> Result<Client> {
@@ -774,6 +786,12 @@ mod tests {
                 }],
             }],
         }
+    }
+
+    #[test]
+    fn default_out_dir_is_findable() {
+        let dir = default_out_dir();
+        assert!(dir.ends_with("Downloads/avs"), "{}", dir.display());
     }
 
     #[test]
