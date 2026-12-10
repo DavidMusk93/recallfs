@@ -17,7 +17,7 @@ flashvars: 标题 / 时长 / get_media token URL
 /video/get_media  (必须带页面会话 cookie，否则返回 [] ；签名绑定出口 IP)
         |
         v
-progressive MP4 梯子 (240..1080, ev.phncdn.com, mp4+aac 单文件)
+progressive MP4 清晰度档位 (240..1080, ev.phncdn.com, mp4+aac 单文件)
         |
         v
 Range 2MB 探针: 读 tkhd 实测高度, 超过 --max-height 就换下一档
@@ -31,7 +31,7 @@ Range 2MB 探针: 读 tkhd 实测高度, 超过 --max-height 就换下一档
 | 通道 | 结论 |
 | --- | --- |
 | `flashvars.mediaDefinitions` 里的 HLS `master.m3u8` | 签名 `h=` 校验失败时 410；带全量会话 cookie 仍 410，不可用 |
-| `/video/get_media`（flashvars 里 `format:"mp4"` 的 remote 项） | 匿名请求返回 `[]`；必须先 GET 页面拿会话 cookie（`sessid/ss/ua` 等），再带上 age cookies + `platform=pc` 请求，才返回全部档位的签名直链 |
+| `/video/get_media`（flashvars 里 `format:"mp4"` 的 remote 项） | 匿名请求返回 `[]`；必须先 GET 页面拿会话 cookie（`sessid/ss/ua` 等），再带上 age cookies + `platform=pc` 请求，才返回全部清晰度档位的签名直链 |
 | `ev.phncdn.com` 签名直链 | 绑定出口 IP（`ip=` 参数）与时间窗（`validto`），对 cookie 不敏感；`Range` 正常（206），可直接续传 |
 | 页面被反爬（RNKEY JS 挑战）时 | flashvars 缺失，本工具直接报错退出；重试通常可过 |
 

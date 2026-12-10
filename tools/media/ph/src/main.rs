@@ -126,13 +126,13 @@ fn run() -> Result<(), String> {
     let mut items = parse_ladder(&ladder);
     if items.is_empty() {
         return Err(
-            "get_media 返回空梯子：会话 cookie 没有生效，重新取页一次再试".into(),
+            "get_media 返回空清晰度列表：会话 cookie 没有生效，重新取页一次再试".into(),
         );
     }
     items.retain(|it| !it.url.ends_with(".m3u8"));
     items.sort_by(|a, b| b.height.cmp(&a.height));
     println!(
-        "梯子: {}",
+        "清晰度档位: {}",
         items
             .iter()
             .map(|it| format!("{}p", it.height))
@@ -151,14 +151,14 @@ fn run() -> Result<(), String> {
         let (total, h) = probe_height(&it.url, &tmp.path, &referer, proxy)?;
         let h = if h > 0 { h } else { it.height };
         if h > max_height {
-            eprintln!("ph-dl: {}p 实测 {}p，超上限，看下一档", it.height, h);
+            eprintln!("ph-dl: {}p 实测 {}p，超过上限，看下一档", it.height, h);
             continue;
         }
         chosen = Some((LadderItem { url: it.url.clone(), height: it.height }, h, total));
         break;
     }
     let (item, height, total) =
-        chosen.ok_or(format!("梯子里没有 ≤{max_height}p 的档位"))?;
+        chosen.ok_or(format!("没有 ≤{max_height}p 的清晰度档位"))?;
 
     // 5. Resumable download into ~/Downloads/avs.
     let dir = out_dir.unwrap_or_else(default_out_dir);
@@ -504,8 +504,11 @@ fn download(url: &str, dest: &Path, referer: &str, proxy: Option<&str>, total: u
 }
 
 /// One progress tick: elapsed, downloaded, percent (when the total is known)
-/// and the 10s-window speed. Written to stderr with a `\r` so it stays on one line.
+/// and the 10s-window speed. On a terminal each tick rewrites one line via
+/// `\r`; when stderr is redirected (pipe/file) every tick is its own newline
+/// line so logs stay readable.
 fn print_progress(start: std::time::Instant, bytes: u64, last: u64, total: u64) {
+    use std::io::IsTerminal;
     let e = start.elapsed().as_secs();
     let speed = (bytes.saturating_sub(last)) as f64 / 10.0 / (1024.0 * 1024.0);
     let speed_str = if e >= 10 { format!("{speed:5.1} MiB/s") } else { "      --".into() };
@@ -520,7 +523,19 @@ fn print_progress(start: std::time::Instant, bytes: u64, last: u64, total: u64) 
     } else {
         fmt_bytes(bytes)
     };
-    eprint!("\r[{:02}:{:02}:{:02}] {}  {}   ", e / 3600, e / 60 % 60, e % 60, body, speed_str);
+    let line = format!(
+        "[{:02}:{:02}:{:02}] {}  {}",
+        e / 3600,
+        e / 60 % 60,
+        e % 60,
+        body,
+        speed_str
+    );
+    if std::io::stderr().is_terminal() {
+        eprint!("\r{line}   ");
+    } else {
+        eprintln!("{line}");
+    }
     let _ = std::io::stderr().flush();
 }
 
